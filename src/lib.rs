@@ -1062,8 +1062,7 @@ pin_project_lite::pin_project! {
 
         // The inner state of the listener.
         //
-        // This is only ever `None` during initialization. After `listen()` has completed, this
-        // should be `Some`.
+        // Empty before insertion and after completion, discard, or timeout.
         #[pin]
         listener: Option<sys::Listener<T>>,
     }
@@ -1073,9 +1072,11 @@ pin_project_lite::pin_project! {
         B: Unpin,
     {
         fn drop(mut this: Pin<&mut Self>) {
-            // If we're being dropped, we need to remove ourself from the list.
             let this = this.project();
-            (*this.event).borrow().remove(this.listener, true);
+            // An empty slot is already unlinked. Only a live slot can hand off a notification.
+            if this.listener.is_some() {
+                (*this.event).borrow().remove(this.listener, true);
+            }
         }
     }
 }
