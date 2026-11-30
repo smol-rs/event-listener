@@ -1094,30 +1094,10 @@ impl<T, B: Borrow<Inner<T>> + Unpin> InnerListener<T, B> {
     /// Wait until the provided deadline.
     #[cfg(all(feature = "std", not(target_family = "wasm")))]
     fn wait_internal(mut self: Pin<&mut Self>, deadline: Option<Instant>) -> Option<T> {
-        fn parker_and_task() -> (Parker, Task) {
-            let parker = Parker::new();
-            let unparker = parker.unparker();
-            (parker, Task::Unparker(unparker))
-        }
-
-        crate::sync::thread_local! {
-            /// Cached thread-local parker/unparker pair.
-            static PARKER: (Parker, Task) = parker_and_task();
-        }
-
-        // Try to borrow the thread-local parker/unparker pair.
-        PARKER
-            .try_with({
-                let this = self.as_mut();
-                |(parker, unparker)| this.wait_with_parker(deadline, parker, unparker.as_task_ref())
-            })
-            .unwrap_or_else(|_| {
-                // If the pair isn't accessible, we may be being called in a destructor.
-                // Just create a new pair.
-                let (parker, unparker) = parking::pair();
-                self.as_mut()
-                    .wait_with_parker(deadline, &parker, TaskRef::Unparker(&unparker))
-            })
+        with_parker(|parker, unparker| {
+            self.as_mut()
+                .wait_with_parker(deadline, parker, TaskRef::Unparker(unparker))
+        })
     }
 
     /// Wait until the provided deadline using the specified parker/unparker pair.
@@ -1280,6 +1260,47 @@ impl<T> RegisterResult<T> {
             Self::NeverInserted => panic!("{}", NEVER_INSERTED_PANIC),
         }
     }
+}
+
+/// Borrows a parking token for one blocking wait on this thread.
+#[cfg(all(feature = "std", not(target_family = "wasm")))]
+fn with_parker<R>(mut f: impl FnMut(&Parker, &Unparker) -> R) -> R {
+    crate::sync::thread_local! {
+        static PARKER: core::cell::RefCell<(Parker, Unparker)> =
+            core::cell::RefCell::new(parking::pair());
+    }
+    PARKER
+        .try_with(|cached| {
+            let pair = cached.try_borrow_mut().ok()?;
+            Some(f(&pair.0, &pair.1))
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| {
+            // TLS teardown and a wait inside a callback cannot use the cached token.
+            let (parker, unparker) = parking::pair();
+            f(&parker, &unparker)
+        })
+}
+
+#[cfg(all(test, feature = "std", not(target_family = "wasm"), not(loom)))]
+#[test]
+fn nested_waits_do_not_share_a_parking_token() {
+    let now = Duration::from_secs(0);
+    let cached = with_parker(|outer, outer_wake| {
+        outer_wake.unpark();
+        with_parker(|inner, inner_wake| {
+            assert!(!inner.park_timeout(now));
+            inner_wake.unpark();
+            assert!(inner.park_timeout(now));
+        });
+        assert!(outer.park_timeout(now));
+        outer_wake.clone()
+    });
+
+    // A later, non-nested wait still uses the original cached pair.
+    cached.unpark();
+    with_parker(|parker, _| assert!(parker.park_timeout(now)));
 }
 
 /// A task that can be woken up.
