@@ -323,7 +323,9 @@ impl<T> Inner<T> {
         // refs: https://github.com/tokio-rs/loom/pull/341
         let mut state = entry.state.replace(State::Created);
 
-        // Update the notified count.
+        self.len -= 1;
+
+        // Finish unlinking before forwarding a notification can wake another task.
         if state.is_notified() {
             self.notified -= 1;
 
@@ -338,8 +340,6 @@ impl<T> Inner<T> {
                 }
             }
         }
-        self.len -= 1;
-
         Some(state)
     }
 
@@ -364,21 +364,19 @@ impl<T> Inner<T> {
                 None => return original_count - n - 1,
 
                 Some(e) => {
-                    // Get the entry and move the pointer forwards.
+                    // Obtain the tag before committing this notification.
+                    let tag = notify.next_tag(Internal::new());
                     let entry = unsafe { e.as_ref() };
                     self.next = entry.next.get();
 
-                    // Set the state to `Notified` and notify.
-                    let tag = notify.next_tag(Internal::new());
+                    // The entry remains notified even if waking its task unwinds.
+                    self.notified += 1;
                     if let State::Task(task) = entry.state.replace(State::Notified {
                         additional: is_additional,
                         tag,
                     }) {
                         task.wake();
                     }
-
-                    // Bump the notified count.
-                    self.notified += 1;
                 }
             }
         }
