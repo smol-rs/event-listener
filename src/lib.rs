@@ -130,9 +130,7 @@ pub use notify::{IntoNotification, Notification};
 
 /// Inner state of [`Event`].
 struct Inner<T> {
-    /// The number of notified entries, or `usize::MAX` if all of them have been notified.
-    ///
-    /// If there are no entries, this value is set to `usize::MAX`.
+    /// The number of entries that are currently notified.
     notified: AtomicUsize,
 
     /// Inner queue of event listeners.
@@ -146,7 +144,7 @@ struct Inner<T> {
 impl<T> Inner<T> {
     fn new() -> Self {
         Self {
-            notified: AtomicUsize::new(usize::MAX),
+            notified: AtomicUsize::new(0),
             list: sys::List::new(),
         }
     }

@@ -388,14 +388,7 @@ impl<T> Inner<T> {
 }
 
 fn update_notified<T>(slot: &crate::sync::atomic::AtomicUsize, list: &Inner<T>) {
-    // Update the notified count.
-    let notified = if list.notified < list.len {
-        list.notified
-    } else {
-        usize::MAX
-    };
-
-    slot.store(notified, Ordering::Release);
+    slot.store(list.notified, Ordering::Release);
 }
 
 pub(crate) struct Listener<T> {
