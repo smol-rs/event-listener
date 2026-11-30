@@ -263,65 +263,6 @@ where
     }
 }
 
-/// A generic notification.
-#[derive(Debug)]
-pub(crate) struct GenericNotify<F> {
-    /// Number of listeners to notify.
-    count: usize,
-
-    /// Whether this notification is additional.
-    additional: bool,
-
-    /// Generate tags.
-    tags: F,
-}
-
-impl<T, F: TagProducer<Tag = T>> GenericNotify<F> {
-    pub(crate) fn new(count: usize, additional: bool, tags: F) -> Self {
-        Self {
-            count,
-            additional,
-            tags,
-        }
-    }
-}
-
-impl<T, F: TagProducer<Tag = T>> NotificationPrivate for GenericNotify<F> {
-    type Tag = T;
-
-    fn is_additional(&self, _: Internal) -> bool {
-        self.additional
-    }
-
-    fn fence(&self, _: Internal) {
-        // Don't emit a fence.
-    }
-
-    fn count(&self, _: Internal) -> usize {
-        self.count
-    }
-
-    fn next_tag(&mut self, _: Internal) -> Self::Tag {
-        self.tags.next_tag()
-    }
-}
-
-/// The producer for a generic notification.
-pub(crate) trait TagProducer {
-    type Tag;
-
-    /// Get the next tag.
-    fn next_tag(&mut self) -> Self::Tag;
-}
-
-impl<T, F: FnMut() -> T> TagProducer for F {
-    type Tag = T;
-
-    fn next_tag(&mut self) -> T {
-        (self)()
-    }
-}
-
 /// A value that can be converted into a [`Notification`].
 ///
 /// This trait adds onto the [`Notification`] trait by providing combinators that can be applied to all

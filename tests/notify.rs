@@ -41,16 +41,26 @@ fn notify() {
 fn a_missing_tag_does_not_skip_a_listener() {
     use event_listener::{IntoNotification, Listener};
     use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     let event = Event::<u8>::with_tag();
-    let first = event.listen();
+    let mut first = event.listen();
     let second = event.listen();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let observed = wakes.clone();
+    let waker = waker_fn(move || {
+        observed.fetch_add(1, Ordering::Relaxed);
+    });
+    assert!(Pin::new(&mut first)
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
     let mut tags = Some(1);
     let notified = catch_unwind(AssertUnwindSafe(|| {
         event.notify(2.tag_with(|| tags.take().expect("no more tags")))
     }));
 
     assert!(notified.is_err());
+    assert_eq!(wakes.load(Ordering::Relaxed), 1);
     assert_eq!(first.wait(), 1);
     assert_eq!(event.notify(1.tag(2)), 1);
     assert_eq!(second.wait(), 2);
@@ -232,4 +242,113 @@ fn notify_all_fair() {
     assert!(Pin::new(&mut l3)
         .poll(&mut Context::from_waker(&waker3))
         .is_ready());
+}
+
+#[test]
+fn wake_and_replacement_observe_an_unlocked_event() {
+    // Debug uses a non-blocking inspection of the list, so checking the
+    // callback boundary never waits for another thread to release the lock.
+    struct ObserveDrop(Arc<Event>, Arc<Mutex<Vec<String>>>);
+
+    impl Drop for ObserveDrop {
+        fn drop(&mut self) {
+            self.1.lock().unwrap().push(format!("{:?}", self.0));
+        }
+    }
+
+    let event = Arc::new(Event::new());
+    let observations = Arc::new(Mutex::new(Vec::new()));
+    let mut listener = event.listen();
+    let on_drop = ObserveDrop(event.clone(), observations.clone());
+    let first = waker_fn(move || {
+        let _ = &on_drop;
+    });
+    assert!(Pin::new(&mut listener)
+        .poll(&mut Context::from_waker(&first))
+        .is_pending());
+    drop(first);
+
+    let event_for_wake = event.clone();
+    let observed = observations.clone();
+    let second = waker_fn(move || {
+        observed
+            .lock()
+            .unwrap()
+            .push(format!("{:?}", event_for_wake));
+    });
+    assert!(Pin::new(&mut listener)
+        .poll(&mut Context::from_waker(&second))
+        .is_pending());
+    assert_eq!(event.notify(1), 1);
+    assert!(is_notified(&mut listener));
+
+    let observations = observations.lock().unwrap();
+    assert_eq!(observations.len(), 2);
+    assert!(observations
+        .iter()
+        .all(|value| value.contains("listeners_total: 1")));
+}
+
+#[test]
+fn repeated_registration_does_not_clone_the_same_waker() {
+    use std::ptr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{RawWaker, RawWakerVTable, Waker};
+
+    static CLONES: AtomicUsize = AtomicUsize::new(0);
+    static VTABLE: RawWakerVTable = RawWakerVTable::new(
+        |_| {
+            CLONES.fetch_add(1, Ordering::Relaxed);
+            RawWaker::new(ptr::null(), &VTABLE)
+        },
+        |_| {},
+        |_| {},
+        |_| {},
+    );
+    // SAFETY: The vtable uses only a static atomic and never reads its data pointer.
+    let counted = unsafe { Waker::from_raw(RawWaker::new(ptr::null(), &VTABLE)) };
+    let other = waker_fn(|| {});
+    let event = Event::new();
+    let mut listener = event.listen();
+
+    for (waker, clones) in [(&counted, 1), (&counted, 1), (&other, 1), (&counted, 2)] {
+        assert!(Pin::new(&mut listener)
+            .poll(&mut Context::from_waker(waker))
+            .is_pending());
+        assert_eq!(CLONES.load(Ordering::Relaxed), clones);
+    }
+    assert_eq!(event.notify(1), 1);
+    assert!(is_notified(&mut listener));
+}
+
+#[cfg(all(panic = "unwind", not(target_family = "wasm")))]
+#[test]
+fn a_broadcast_finishes_committed_wakes_in_order() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    // Exercise both the inline queue and overflow, including a failure in either.
+    for panic_at in [None, Some(0), Some(32)] {
+        let event = Event::new();
+        let wakes = Arc::new(Mutex::new(Vec::new()));
+        let mut listeners = Vec::new();
+        for i in 0..40 {
+            let observed = wakes.clone();
+            let waker = waker_fn(move || {
+                observed.lock().unwrap().push(i);
+                assert_ne!(Some(i), panic_at, "task cancelled");
+            });
+            let mut listener = event.listen();
+            assert!(Pin::new(&mut listener)
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            listeners.push(listener);
+        }
+        let result = catch_unwind(AssertUnwindSafe(|| event.notify(usize::MAX)));
+        match panic_at {
+            Some(_) => assert!(result.is_err()),
+            None => assert_eq!(result.unwrap(), 40),
+        }
+        assert_eq!(*wakes.lock().unwrap(), (0..40).collect::<Vec<_>>());
+        assert!(listeners.iter_mut().all(is_notified));
+    }
 }
