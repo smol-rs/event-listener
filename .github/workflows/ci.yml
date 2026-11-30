@@ -75,8 +75,14 @@ jobs:
       - name: Install wasm-pack
         uses: taiki-e/install-action@wasm-pack
       - run: wasm-pack test --node
+        env:
+          CARGO_BUILD_TARGET: wasm32-unknown-unknown
       - run: wasm-pack test --node --no-default-features
+        env:
+          CARGO_BUILD_TARGET: wasm32-unknown-unknown
       - run: wasm-pack test --node --no-default-features --features portable-atomic
+        env:
+          CARGO_BUILD_TARGET: wasm32-unknown-unknown
       - name: Clone some dependent crates
         run: |
           git clone https://github.com/smol-rs/event-listener-strategy.git

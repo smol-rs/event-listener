@@ -36,6 +36,49 @@ fn notify() {
     assert!(!is_notified(&mut l3));
 }
 
+#[cfg(all(feature = "std", panic = "unwind", not(target_family = "wasm")))]
+#[test]
+fn a_missing_tag_does_not_skip_a_listener() {
+    use event_listener::{IntoNotification, Listener};
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    let event = Event::<u8>::with_tag();
+    let first = event.listen();
+    let second = event.listen();
+    let mut tags = Some(1);
+    let notified = catch_unwind(AssertUnwindSafe(|| {
+        event.notify(2.tag_with(|| tags.take().expect("no more tags")))
+    }));
+
+    assert!(notified.is_err());
+    assert_eq!(first.wait(), 1);
+    assert_eq!(event.notify(1.tag(2)), 1);
+    assert_eq!(second.wait(), 2);
+}
+
+#[cfg(all(panic = "unwind", not(target_family = "wasm")))]
+#[test]
+fn a_notification_survives_a_task_unwinding() {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    let event = Event::new();
+    let first = event.listen();
+    let mut second = event.listen();
+    let mut third = event.listen();
+    let waker = waker_fn(|| panic!("task cancelled"));
+    assert!(Pin::new(&mut second)
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+
+    assert_eq!(event.notify(1), 1);
+    // Forwarding the first listener's notification wakes the second listener.
+    assert!(catch_unwind(AssertUnwindSafe(|| drop(first))).is_err());
+    assert!(is_notified(&mut second));
+    #[cfg(feature = "std")]
+    assert_eq!(event.total_listeners(), 1);
+    assert!(!is_notified(&mut third));
+}
+
 #[test]
 fn notify_additional() {
     let event = Event::new();
