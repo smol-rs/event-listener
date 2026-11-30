@@ -75,8 +75,11 @@ jobs:
       - name: Install wasm-pack
         uses: taiki-e/install-action@wasm-pack
       - run: wasm-pack test --node
+        if: matrix.target == ''
       - run: wasm-pack test --node --no-default-features
+        if: matrix.target == ''
       - run: wasm-pack test --node --no-default-features --features portable-atomic
+        if: matrix.target == ''
       - name: Clone some dependent crates
         run: |
           git clone https://github.com/smol-rs/event-listener-strategy.git
