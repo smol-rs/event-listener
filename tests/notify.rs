@@ -17,6 +17,20 @@ fn is_notified(listener: &mut EventListener) -> bool {
 }
 
 #[test]
+fn event_is_notified_only_while_a_listener_is_notified() {
+    let event = Event::new();
+    assert_eq!(event.notify(1), 0);
+    assert!(!event.is_notified());
+
+    let listener = event.listen();
+    assert!(!event.is_notified());
+    assert_eq!(event.notify(1), 1);
+    assert!(event.is_notified());
+    drop(listener);
+    assert!(!event.is_notified());
+}
+
+#[test]
 fn notify() {
     let event = Event::new();
 
